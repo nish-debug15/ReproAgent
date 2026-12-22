@@ -74,3 +74,47 @@ class PaperDoc(BaseModel):
     text: str
     tables: list[Table] = Field(default_factory=list)
     warnings: list[IngestWarning] = Field(default_factory=list)
+
+
+class EvidenceItem(BaseModel):
+    value: str
+    file: str
+    line: int
+
+    @property
+    def ref(self) -> str:
+        return f"{self.file}:{self.line}"
+
+
+class RepoFlag(BaseModel):
+    script: str
+    name: str
+    flag_type: str | None = None
+    default: str | None = None
+    required: bool = False
+    file: str
+    line: int
+
+
+class ReadmeCommand(BaseModel):
+    raw_command: str
+    file: str
+    line: int
+    referenced_script: str | None = None
+    missing_file: bool = False
+    unknown_flags: list[str] = Field(default_factory=list)
+
+
+class RepoMap(BaseModel):
+    repo_url: str
+    commit_sha: str
+    entry_points: list[EvidenceItem] = Field(default_factory=list)
+    argparse_flags: list[RepoFlag] = Field(default_factory=list)
+    readme_commands: list[ReadmeCommand] = Field(default_factory=list)
+    dependencies: list[EvidenceItem] = Field(default_factory=list)
+    python_version: EvidenceItem | None = None
+    checkpoint_requirements: list[EvidenceItem] = Field(default_factory=list)
+    dataset_requirements: list[EvidenceItem] = Field(default_factory=list)
+    hardcoded_paths: list[EvidenceItem] = Field(default_factory=list)
+    cuda_assumptions: list[EvidenceItem] = Field(default_factory=list)
+    warnings: list[IngestWarning] = Field(default_factory=list)
