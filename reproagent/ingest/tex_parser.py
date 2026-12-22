@@ -95,6 +95,76 @@ class _CaptionInfo:
     number: str | None = None
 
 
+def _associate_tabulars_and_captions(
+    tabulars: list[tuple[int, int, str]],
+    captions: list[_CaptionInfo],
+) -> tuple[list[tuple[tuple[int, int, str], _CaptionInfo | None, int]], bool]:
+    """Associate tabulars with captions inside one float/minipage/subtable.
+
+    Returns (assignments, is_ambiguous), where each assignment is
+    (tabular_tuple, caption_or_none, panel_index).
+    """
+    if not tabulars:
+        return [], False
+    if not captions:
+        return [(tab, None, i) for i, tab in enumerate(tabulars)], False
+    if len(captions) == 1:
+        return [(tab, captions[0], i) for i, tab in enumerate(tabulars)], False
+    if len(captions) == len(tabulars):
+        return [(tab, cap, 0) for tab, cap in zip(tabulars, captions)], False
+
+    # Check pure below-caption layout: first element is a tabular and last element is a caption.
+    if tabulars[0][0] < captions[0].start and tabulars[-1][0] < captions[-1].start:
+        assignments: list[tuple[tuple[int, int, str], _CaptionInfo | None, int]] = []
+        cap_idx = 0
+        panel_counts: dict[int, int] = {}
+        for tab in tabulars:
+            while cap_idx < len(captions) and captions[cap_idx].start < tab[0]:
+                cap_idx += 1
+            if cap_idx >= len(captions):
+                return [(t, None, i) for i, t in enumerate(tabulars)], True
+            p_idx = panel_counts.get(cap_idx, 0)
+            panel_counts[cap_idx] = p_idx + 1
+            assignments.append((tab, captions[cap_idx], p_idx))
+        return assignments, False
+
+    # Check pure above-caption layout: first element is a caption and every tabular follows a caption.
+    if captions[0].start < tabulars[0][0]:
+        assignments = []
+        cap_idx = -1
+        panel_counts = {}
+        for tab in tabulars:
+            while cap_idx + 1 < len(captions) and captions[cap_idx + 1].start < tab[0]:
+                cap_idx += 1
+            if cap_idx < 0:
+                return [(t, None, i) for i, t in enumerate(tabulars)], True
+            p_idx = panel_counts.get(cap_idx, 0)
+            panel_counts[cap_idx] = p_idx + 1
+            assignments.append((tab, captions[cap_idx], p_idx))
+        return assignments, False
+
+    return [(tab, None, i) for i, tab in enumerate(tabulars)], True
+
+
+def _extract_subgroups(float_body: str) -> list[tuple[int, int]]:
+    """Return non-overlapping (start, end) spans for \\begin{minipage}/\\begin{subtable}."""
+    spans: list[tuple[int, int]] = []
+    pat = re.compile(r"\\begin\{(minipage|subtable)\}")
+    pos = 0
+    while True:
+        m = pat.search(float_body, pos)
+        if not m:
+            break
+        env = m.group(1)
+        end_tag = f"\\end{{{env}}}"
+        end_idx = float_body.find(end_tag, m.end())
+        if end_idx == -1:
+            break
+        spans.append((m.start(), end_idx + len(end_tag)))
+        pos = end_idx + len(end_tag)
+    return spans
+
+
 def _extract_captions(float_body: str) -> list[_CaptionInfo]:
     """Extract all \\caption[*]{...} with optional trailing \\label{...} in order."""
     captions: list[_CaptionInfo] = []
@@ -582,21 +652,54 @@ def _parse_tabular(
 
     data_rows = [r for r in range(content_start_row, n_rows) if r not in header_rows]
 
-    # Identify leading row-header columns (non-numeric OR all percentage labels like "10%" / "30%")
+    # Identify contiguous leading row-header columns (text, multirow/repeated % labels).
+    # Stop at the first numeric result column; warn if the boundary is unclear.
     row_header_cols: list[int] = []
     for c_idx in range(n_cols):
-        col_vals = [
-            grid[r][c_idx].text
+        col_entries = [
+            (grid[r][c_idx], grid[r][c_idx].text)
             for r in data_rows
             if c_idx < len(grid[r]) and grid[r][c_idx] is not None and grid[r][c_idx].text
         ]
-        if not col_vals:
+        if not col_entries:
             continue
-        non_num = sum(1 for v in col_vals if not _looks_numeric(v))
-        all_pct = all(v.strip().endswith("%") for v in col_vals)
-        if non_num / len(col_vals) >= 0.5 or all_pct:
+        col_slots = [s for s, _v in col_entries]
+        col_vals = [v for _s, v in col_entries]
+        non_num_frac = sum(1 for v in col_vals if not _looks_numeric(v)) / len(col_vals)
+        pct_vals = [v.strip() for v in col_vals if v.strip().endswith("%")]
+        pct_frac = len(pct_vals) / len(col_vals)
+        all_int_pct = bool(pct_vals) and all(re.match(r"^\d+%$", v) for v in pct_vals)
+        has_multirow = any(s.rowspan > 1 for s in col_slots)
+        has_repeated = len(set(col_vals)) < len(col_vals)
+
+        if non_num_frac >= 0.5:
+            row_header_cols.append(c_idx)
+        elif (
+            pct_frac > 0
+            and (pct_frac + non_num_frac) >= 0.8
+            and (has_multirow or has_repeated or all_int_pct or c_idx == 0)
+        ):
             row_header_cols.append(c_idx)
         else:
+            if c_idx == 0 and non_num_frac == 0 and pct_frac == 0:
+                warnings.append(
+                    IngestWarning(
+                        code="row_header_boundary_unclear",
+                        message="Leading column 0 is entirely numeric; it may be a numeric row-label column.",
+                        location=f"{file}:{base_line}",
+                    )
+                )
+            elif 0.1 < non_num_frac < 0.5:
+                warnings.append(
+                    IngestWarning(
+                        code="row_header_boundary_unclear",
+                        message=(
+                            f"Column {c_idx} mixes text and numeric values "
+                            f"({non_num_frac:.0%} non-numeric); row-header boundary may be unclear."
+                        ),
+                        location=f"{file}:{base_line}",
+                    )
+                )
             break
 
     # Build column header paths (outer -> inner, deduplicating repeated consecutive span labels)
@@ -767,14 +870,9 @@ def parse_tex_project(
             )
             continue
 
-        # Associate each tabular with its caption (never guess on mismatch > 1)
-        pairs: list[_CaptionInfo | None]
-        if len(captions) == len(tabulars):
-            pairs = list(captions)
-        elif len(captions) == 1:
-            pairs = [captions[0]] * len(tabulars)
-        elif len(captions) == 0:
-            pairs = [None] * len(tabulars)
+        # Associate each tabular with its caption, respecting minipage/subtable groups.
+        # Every non-starred \caption advances the counter, paired or not.
+        if len(captions) == 0:
             warnings.append(
                 IngestWarning(
                     code="table_without_caption",
@@ -782,28 +880,74 @@ def parse_tex_project(
                     location=f"{ev_file}:{ev_line}",
                 )
             )
-        else:
-            pairs = [None] * len(tabulars)
-            warnings.append(
-                IngestWarning(
-                    code="ambiguous_table_caption",
-                    message=(
-                        f"Ambiguous association: {len(tabulars)} tabulars vs "
-                        f"{len(captions)} captions in one float."
-                    ),
-                    location=f"{ev_file}:{ev_line}",
-                )
-            )
 
-        for p_idx, ((t_start, _t_end, t_body), cap) in enumerate(zip(tabulars, pairs)):
+        subgroups = _extract_subgroups(float_body)
+        emitted_assignments: list[tuple[tuple[int, int, str], _CaptionInfo | None, int, bool]] = []
+        if subgroups:
+            used_tab_starts: set[int] = set()
+            used_cap_starts: set[int] = set()
+            for sg_start, sg_end in subgroups:
+                sg_tabs = [t for t in tabulars if sg_start <= t[0] < sg_end]
+                sg_caps = [c for c in captions if sg_start <= c.start < sg_end]
+                used_tab_starts.update(t[0] for t in sg_tabs)
+                used_cap_starts.update(c.start for c in sg_caps)
+                sg_assign, sg_ambig = _associate_tabulars_and_captions(sg_tabs, sg_caps)
+                if sg_ambig:
+                    warnings.append(
+                        IngestWarning(
+                            code="ambiguous_table_caption",
+                            message=(
+                                f"Ambiguous association inside subtable/minipage: "
+                                f"{len(sg_tabs)} tabulars vs {len(sg_caps)} captions."
+                            ),
+                            location=f"{ev_file}:{ev_line}",
+                        )
+                    )
+                for tab, cap, p_idx in sg_assign:
+                    multi = sum(1 for _t, c, _p in sg_assign if c is cap and cap is not None) > 1
+                    emitted_assignments.append((tab, cap, p_idx, multi))
+            rem_tabs = [t for t in tabulars if t[0] not in used_tab_starts]
+            rem_caps = [c for c in captions if c.start not in used_cap_starts]
+            if rem_tabs:
+                rem_assign, rem_ambig = _associate_tabulars_and_captions(rem_tabs, rem_caps)
+                if rem_ambig:
+                    warnings.append(
+                        IngestWarning(
+                            code="ambiguous_table_caption",
+                            message=(
+                                f"Ambiguous association: {len(rem_tabs)} tabulars vs "
+                                f"{len(rem_caps)} captions in one float."
+                            ),
+                            location=f"{ev_file}:{ev_line}",
+                        )
+                    )
+                for tab, cap, p_idx in rem_assign:
+                    multi = sum(1 for _t, c, _p in rem_assign if c is cap and cap is not None) > 1
+                    emitted_assignments.append((tab, cap, p_idx, multi))
+        else:
+            assignments, is_ambig = _associate_tabulars_and_captions(tabulars, captions)
+            if is_ambig:
+                warnings.append(
+                    IngestWarning(
+                        code="ambiguous_table_caption",
+                        message=(
+                            f"Ambiguous association: {len(tabulars)} tabulars vs "
+                            f"{len(captions)} captions in one float."
+                        ),
+                        location=f"{ev_file}:{ev_line}",
+                    )
+                )
+            for tab, cap, p_idx in assignments:
+                multi = sum(1 for _t, c, _p in assignments if c is cap and cap is not None) > 1
+                emitted_assignments.append((tab, cap, p_idx, multi))
+
+        for (t_start, _t_end, t_body), cap, panel_idx, is_multi_panel in emitted_assignments:
             t_file, t_line = _offset_to_loc(body_offset + t_start)
             number = cap.number if cap is not None else None
             caption = cap.text if cap is not None else None
             label = cap.label if cap is not None else None
-            # panel_index=0 when each tabular has its own caption; 0,1,... when sharing one caption
-            panel_idx = p_idx if len(captions) == 1 and len(tabulars) > 1 else 0
             base_id = label or f"table-{number or 'unnumbered'}"
-            table_id = base_id if not (len(captions) == 1 and len(tabulars) > 1) else f"{base_id}-p{panel_idx}"
+            table_id = f"{base_id}-p{panel_idx}" if is_multi_panel else base_id
             tbl = _parse_tabular(
                 t_body,
                 table_id=table_id,

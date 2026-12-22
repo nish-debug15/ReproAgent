@@ -343,3 +343,92 @@ def test_setcounter_and_appendix_renewcommand_thetable(tmp_path: Path) -> None:
     doc = parse_tex_project(tmp_path, paper_id="arxiv:0000.00007v1", source_sha256="stu")
     assert [t.number for t in doc.tables[:3]] == ["1", "A1", "A2"]
     assert any(w.code == "unsupported_table_counter" for w in doc.warnings)
+
+
+def test_multirow_mixed_row_headers_and_pct_result_columns(tmp_path: Path) -> None:
+    tex = r"""
+\documentclass{article}
+\begin{document}
+\begin{table}
+\begin{tabular}{ccc|cc}
+\multicolumn{2}{c}{} & Method & Acc & Gain \\
+Criterion & Ratio & Base & 25.35 & 42.75 \\
+\multirow{2}{*}{L2-norm} & \multirow{2}{*}{10\%} & Prune & 20.7 & 37.08 \\
+\multicolumn{1}{c}{} &  & Ours & 22.63 & 39.83 \\
+\end{tabular}
+\caption{Multi-column row headers}
+\end{table}
+\begin{table}
+\begin{tabular}{c|cc}
+Method & Top1 & Top5 \\
+Baseline & 91.2\% & 99.1\% \\
+Ours & 93.4\% & 99.5\% \\
+\end{tabular}
+\caption{Percentage result values}
+\end{table}
+\begin{table}
+\begin{tabular}{c|cc}
+Layer & Train & Test \\
+1 & 80.1 & 75.2 \\
+2 & 85.4 & 79.6 \\
+\end{tabular}
+\caption{Numeric leading label column}
+\end{table}
+\end{document}
+"""
+    (tmp_path / "main.tex").write_text(tex, encoding="utf-8")
+    doc = parse_tex_project(tmp_path, paper_id="arxiv:0000.00008v1", source_sha256="vwx")
+
+    # Table 1: all 3 leading label columns (Criterion, Ratio, Method) in row_header_path
+    t1 = doc.tables[0]
+    ours_acc = [c for c in t1.cells if c.text == "22.63"]
+    assert len(ours_acc) == 1
+    assert ours_acc[0].row_header_path == ["L2-norm", "10%", "Ours"]
+    assert ours_acc[0].col_header_path == ["Acc"]
+
+    # Table 2: % result values stay data cells (NOT absorbed into row_header_path)
+    t2 = doc.tables[1]
+    pct_cell = [c for c in t2.cells if c.text == "93.4%"]
+    assert len(pct_cell) == 1
+    assert pct_cell[0].row_header_path == ["Ours"]
+    assert pct_cell[0].col_header_path == ["Top1"]
+
+    # Table 3: numeric leading column (1, 2) triggers unclear boundary warning (never silently guessed)
+    t3 = doc.tables[2]
+    assert any(w.code == "row_header_boundary_unclear" for w in t3.warnings)
+
+
+def test_caption_below_and_above_ownership_grouping(tmp_path: Path) -> None:
+    tex = r"""
+\documentclass{article}
+\begin{document}
+\begin{table*}
+\begin{tabular}{cc} A & B \\ 1 & 2 \\ \end{tabular}
+\caption{Single below}
+\label{tab:one}
+\begin{tabular}{cc} C & D \\ 3 & 4 \\ \end{tabular}
+\begin{tabular}{cc} E & F \\ 5 & 6 \\ \end{tabular}
+\caption{Pair below}
+\label{tab:two}
+\end{table*}
+\begin{table*}
+\caption{Pair above}
+\label{tab:three}
+\begin{tabular}{cc} G & H \\ 7 & 8 \\ \end{tabular}
+\begin{tabular}{cc} I & J \\ 9 & 10 \\ \end{tabular}
+\caption{Single above}
+\label{tab:four}
+\begin{tabular}{cc} K & L \\ 11 & 12 \\ \end{tabular}
+\end{table*}
+\end{document}
+"""
+    (tmp_path / "main.tex").write_text(tex, encoding="utf-8")
+    doc = parse_tex_project(tmp_path, paper_id="arxiv:0000.00009v1", source_sha256="yz1")
+    assert [(t.number, t.panel_index, t.label) for t in doc.tables] == [
+        ("1", 0, "tab:one"),
+        ("2", 0, "tab:two"),
+        ("2", 1, "tab:two"),
+        ("3", 0, "tab:three"),
+        ("3", 1, "tab:three"),
+        ("4", 0, "tab:four"),
+    ]
