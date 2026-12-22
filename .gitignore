@@ -15,6 +15,7 @@ venv/
 
 # Run artifacts (telemetry/reports are generated per run)
 runs/
+.cache/
 
 # IDE / OS
 .vscode/
