@@ -40,7 +40,7 @@ def _labels_present(required: list[str], actual_path: list[str]) -> bool:
     norm_actual = [normalize(x, is_label=True).lower() for x in actual_path]
     for req in required:
         req_n = normalize(req, is_label=True).lower()
-        if not any(req_n == a or req_n in a for a in norm_actual):
+        if req_n not in norm_actual:
             return False
     return True
 
