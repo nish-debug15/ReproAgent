@@ -1,0 +1,56 @@
+paper: arxiv:2502.08474v1
+claims:
+  - id: lbyl-01
+    table: "III"
+    panel: "ResNet34 - ImageNet (Acc. 73.27)"
+    row: ["10%"]
+    column: ["L2-norm", "Ours"]
+    value: "69.22"
+  - id: lbyl-02
+    table: "III"
+    panel: "ResNet34 - ImageNet (Acc. 73.27)"
+    row: ["10%"]
+    column: ["L1-norm", "NM"]
+    value: "66.30"
+  - id: lbyl-03
+    table: "III"
+    panel: "ResNet34 - ImageNet (Acc. 73.27)"
+    row: ["20%"]
+    column: ["Random", "NM"]
+    value: "48.40"
+  - id: lbyl-04
+    table: "IV"
+    panel: "ResNet101 - ImageNet (Acc. 77.31)"
+    row: ["10%"]
+    column: ["L2-norm", "Prune"]
+    value: "68.90"
+  - id: lbyl-05
+    table: "IV"
+    panel: "ResNet101 - ImageNet (Acc. 77.31)"
+    row: ["30%"]
+    column: ["Random", "Prune"]
+    value: "0.60"
+  - id: lbyl-06
+    table: "VI"
+    panel: ""
+    row: ["L2-norm", "10%", "Ours"]
+    column: ["AP"]
+    value: "22.63"
+  - id: lbyl-07
+    table: "VI"
+    panel: ""
+    row: ["L2-GM", "30%", "Ours"]
+    column: ["AP_50"]
+    value: "21.75"
+  - id: lbyl-08
+    table: "VI"
+    panel: ""
+    row: ["L1-norm", "30%", "Ours"]
+    column: ["AP"]
+    value: "7.1"
+  - id: lbyl-09
+    table: "A5"
+    panel: ""
+    row: ["10%"]
+    column: ["L2-norm", "OURS", "λ1/λ2"]
+    value: "7×10−5/0.05"
