@@ -1,0 +1,53 @@
+# Amazon Bedrock config for Ergo 1.0 (requires account invocation access + quotas).
+# Pricing fields are placeholders until verified against official AWS Bedrock pricing.
+run_name: ergo-bedrock
+region: us-east-1
+
+models:
+  planner:
+    provider: bedrock
+    model_id: us.amazon.ergo-1.0
+    reasoning: true
+    max_tokens: 16384
+    region: us-east-1
+    pricing:
+      input_per_1m_usd: 1.10
+      output_per_1m_usd: 3.30
+      cached_input_per_1m_usd: 0.033
+  debugger:
+    provider: bedrock
+    model_id: us.amazon.ergo-1.0
+    reasoning: true
+    max_tokens: 16384
+    region: us-east-1
+    pricing:
+      input_per_1m_usd: 1.10
+      output_per_1m_usd: 3.30
+      cached_input_per_1m_usd: 0.033
+  utility:
+    provider: bedrock
+    model_id: us.amazon.nova-micro-v1:0
+    reasoning: false
+    max_tokens: 2048
+    region: us-east-1
+    pricing:
+      input_per_1m_usd: 0.035
+      output_per_1m_usd: 0.14
+
+caps:
+  max_usd: 5.00
+  max_wall_clock_s: 7200
+  max_tool_calls: 300
+  max_tokens: 1000000
+  max_reasoning_tokens: 500000
+
+sandbox:
+  image: reproagent-sandbox:local
+  network_allowlist:
+    - pypi.org
+    - files.pythonhosted.org
+    - github.com
+    - huggingface.co
+  cpu: 4
+  memory_gb: 16
+  command_timeout_s: 1800

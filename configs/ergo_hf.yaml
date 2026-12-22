@@ -1,0 +1,54 @@
+# OpenAI-compatible fallback via Hugging Face Inference Providers (PRD §12).
+# Set HF_TOKEN in your environment (or .env) before running.
+run_name: ergo-hf
+region: hf-router
+
+models:
+  planner:
+    provider: openai_compat
+    model_id: Amazon-FMR/Ergo
+    base_url: https://router.huggingface.co/v1
+    api_key_env: HF_TOKEN
+    reasoning: true
+    max_tokens: 16384
+    pricing:
+      input_per_1m_usd: 0.0
+      output_per_1m_usd: 0.0
+  debugger:
+    provider: openai_compat
+    model_id: Amazon-FMR/Ergo
+    base_url: https://router.huggingface.co/v1
+    api_key_env: HF_TOKEN
+    reasoning: true
+    max_tokens: 16384
+    pricing:
+      input_per_1m_usd: 0.0
+      output_per_1m_usd: 0.0
+  utility:
+    provider: openai_compat
+    model_id: Amazon-FMR/Ergo
+    base_url: https://router.huggingface.co/v1
+    api_key_env: HF_TOKEN
+    reasoning: false
+    max_tokens: 2048
+    pricing:
+      input_per_1m_usd: 0.0
+      output_per_1m_usd: 0.0
+
+caps:
+  max_usd: 5.00
+  max_wall_clock_s: 7200
+  max_tool_calls: 300
+  max_tokens: 1000000
+  max_reasoning_tokens: 500000
+
+sandbox:
+  image: reproagent-sandbox:local
+  network_allowlist:
+    - pypi.org
+    - files.pythonhosted.org
+    - github.com
+    - huggingface.co
+  cpu: 4
+  memory_gb: 16
+  command_timeout_s: 1800
