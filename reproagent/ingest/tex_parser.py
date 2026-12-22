@@ -404,12 +404,14 @@ def _parse_tabular(
                     del active_multirows[col]
                 else:
                     active_multirows[col] = (src_slot, rem - 1)
-                if placeholder:
+                placeholder_inner, _cs, _rs = _unwrap_span_macros(placeholder)
+                placeholder_text = _render_latex_text(placeholder_inner)
+                if placeholder_text:
                     warnings.append(
                         IngestWarning(
                             code="multirow_nonempty_overlap",
                             message=(
-                                f"Non-empty cell '{placeholder[:40]}' overlaps active "
+                                f"Non-empty cell '{placeholder_text[:40]}' overlaps active "
                                 f"multirow '{src_slot.text[:40]}' at col {col}."
                             ),
                             location=f"{file}:{row_line}",

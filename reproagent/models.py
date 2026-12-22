@@ -110,6 +110,8 @@ class BedrockProvider:
 
         input_tokens = int(usage.get("inputTokens", 0))
         cached_input_tokens = int(usage.get("cacheReadInputTokens", 0) or 0)
+        # Known cost gap: Bedrock Converse API also returns `cacheWriteInputTokens`
+        # (excluded from `inputTokens`); not tracked or billed yet.
         output_tokens = int(usage.get("outputTokens", 0))
 
         # Check explicit reasoning token fields if Bedrock reports them.

@@ -245,3 +245,25 @@ def test_fetch_paper_cache_offline_hit(tmp_path: Path, monkeypatch: pytest.Monke
     doc2 = fetch_paper("arxiv:9999.00001v1", cache_dir=tmp_path / "cache", offline=True)
     assert calls == 1
     assert doc2.source_sha256 == doc1.source_sha256
+
+
+def test_multirow_empty_multicolumn_wrapper_not_warning(tmp_path: Path) -> None:
+    tex = r"""
+\documentclass{article}
+\begin{document}
+\begin{table}
+\begin{tabular}{ccc}
+Criterion & Ratio & Acc \\
+\multirow{3}{*}{L2-norm} & 10\% & 69.22 \\
+\multicolumn{1}{c|}{} & 20\% & 62.49 \\
+\multicolumn{1}{c|}{REAL} & 30\% & 47.59 \\
+\end{tabular}
+\caption{Overlap check}
+\end{table}
+\end{document}
+"""
+    (tmp_path / "main.tex").write_text(tex, encoding="utf-8")
+    doc = parse_tex_project(tmp_path, paper_id="arxiv:0000.00005v1", source_sha256="mno")
+    overlaps = [w for w in doc.warnings if w.code == "multirow_nonempty_overlap"]
+    assert len(overlaps) == 1
+    assert "REAL" in overlaps[0].message
