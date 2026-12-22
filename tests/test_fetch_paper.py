@@ -267,3 +267,79 @@ Criterion & Ratio & Acc \\
     overlaps = [w for w in doc.warnings if w.code == "multirow_nonempty_overlap"]
     assert len(overlaps) == 1
     assert "REAL" in overlaps[0].message
+
+
+def test_multiple_captions_in_one_float_and_caption_star(tmp_path: Path) -> None:
+    tex = r"""
+\documentclass[journal]{IEEEtran}
+\begin{document}
+\begin{table*}
+\begin{tabular}{cc}
+A & B \\
+1 & 2 \\
+\end{tabular}
+\caption{First subtable}
+\label{tab:first}
+\begin{tabular}{cc}
+C & D \\
+3 & 4 \\
+\end{tabular}
+\caption{Second subtable}
+\label{tab:second}
+\begin{tabular}{cc}
+E & F \\
+5 & 6 \\
+\end{tabular}
+\caption*{Unnumbered note}
+\end{table*}
+\begin{table}
+\caption{Above caption}
+\label{tab:above}
+\begin{tabular}{cc}
+G & H \\
+7 & 8 \\
+\end{tabular}
+\end{table}
+\end{document}
+"""
+    (tmp_path / "main.tex").write_text(tex, encoding="utf-8")
+    doc = parse_tex_project(tmp_path, paper_id="arxiv:0000.00006v1", source_sha256="pqr")
+    assert len(doc.tables) == 4
+    assert [(t.number, t.caption, t.label) for t in doc.tables] == [
+        ("I", "First subtable", "tab:first"),
+        ("II", "Second subtable", "tab:second"),
+        (None, "Unnumbered note", None),
+        ("III", "Above caption", "tab:above"),
+    ]
+
+
+def test_setcounter_and_appendix_renewcommand_thetable(tmp_path: Path) -> None:
+    tex = r"""
+\documentclass{article}
+\begin{document}
+\begin{table}
+\begin{tabular}{cc} A & B \\ 1 & 2 \\ \end{tabular}
+\caption{Main one}
+\end{table}
+\appendix
+\setcounter{table}{0}
+\renewcommand{\thetable}{A\arabic{table}}
+\begin{table}
+\begin{tabular}{cc} C & D \\ 3 & 4 \\ \end{tabular}
+\caption{Appendix one}
+\end{table}
+\begin{table}
+\begin{tabular}{cc} E & F \\ 5 & 6 \\ \end{tabular}
+\caption{Appendix two}
+\end{table}
+\renewcommand{\thetable}{\fnsymbol{table}}
+\begin{table}
+\begin{tabular}{cc} G & H \\ 7 & 8 \\ \end{tabular}
+\caption{Unsupported format}
+\end{table}
+\end{document}
+"""
+    (tmp_path / "main.tex").write_text(tex, encoding="utf-8")
+    doc = parse_tex_project(tmp_path, paper_id="arxiv:0000.00007v1", source_sha256="stu")
+    assert [t.number for t in doc.tables[:3]] == ["1", "A1", "A2"]
+    assert any(w.code == "unsupported_table_counter" for w in doc.warnings)

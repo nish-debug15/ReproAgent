@@ -105,17 +105,44 @@ def score_doc(doc: PaperDoc, gold: dict) -> tuple[int, int, int, list[dict]]:
                 }
             )
         else:
-            # 0 matches: report if value exists anywhere inside matching table (helps diagnose header vs table-number failure)
+            # Diagnose which criterion failed (pass rule unchanged: 0 or >1 matches = FAIL).
+            num_tables = [
+                t for t in doc.tables
+                if (t.source == "pdf" and t.number is None)
+                or normalize(t.number or "", is_label=True).lower() == normalize(g_table, is_label=True).lower()
+            ]
+            panel_tables = [t for t in num_tables if _table_matches(t, g_table, g_panel)]
+            if not num_tables:
+                failed_crit = "number"
+            elif not panel_tables:
+                failed_crit = "panel"
+            else:
+                row_ok = any(
+                    _labels_present(g_row, c.row_header_path)
+                    for t in panel_tables for c in t.cells
+                    if c.row_header_path or c.col_header_path
+                )
+                col_ok = any(
+                    _labels_present(g_col, c.col_header_path)
+                    for t in panel_tables for c in t.cells
+                    if c.row_header_path or c.col_header_path
+                )
+                if not row_ok:
+                    failed_crit = "row"
+                elif not col_ok:
+                    failed_crit = "column"
+                else:
+                    failed_crit = "value"
+
             any_val_hits = [
                 (t.table_id, c.row_header_path, c.col_header_path)
-                for t in doc.tables
-                if _table_matches(t, g_table, g_panel)
+                for t in panel_tables
                 for c in t.cells
                 if normalize(c.text) == g_val_n
             ]
-            reason = "0 header matches"
+            reason = f"failed={failed_crit}"
             got = "NONE"
-            tid = "NONE"
+            tid = panel_tables[0].table_id if panel_tables else "NONE"
             if any_val_hits:
                 tid = any_val_hits[0][0]
                 got = f"val_found_at row={any_val_hits[0][1]} col={any_val_hits[0][2]}"

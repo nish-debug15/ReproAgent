@@ -32,7 +32,10 @@ def extract_pdf_tables_from_grid(
     warnings: list[IngestWarning] = [
         IngestWarning(
             code="pdf_heuristic_headers",
-            message="Table extracted via pdfplumber heuristic; verify merged/multi-level headers.",
+            message=(
+                "Table extracted via pdfplumber fallback: headers are unreliable "
+                "(known 0/9 limitation on anchor multi-level tables)."
+            ),
             location=f"{filename}:p{page_num}",
         )
     ]

@@ -49,6 +49,80 @@ def _to_roman(num: int) -> str:
     return "".join(out)
 
 
+def _to_alph(num: int, *, upper: bool = True) -> str:
+    if num <= 0:
+        return str(num)
+    chars: list[str] = []
+    n = num
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        chars.append(chr((ord("A") if upper else ord("a")) + rem))
+    return "".join(reversed(chars))
+
+
+_THE_TABLE_TOKEN_RE = re.compile(r"\\(arabic|Roman|roman|Alph|alph)\s*\{\s*table\s*\}")
+_UNSUPPORTED_COUNTER_RE = re.compile(r"\\(?:addtocounter|stepcounter|refstepcounter)\s*\{\s*table\s*\}")
+
+
+def _format_table_counter(num: int, fmt: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        kind = m.group(1)
+        if kind == "arabic":
+            return str(num)
+        if kind == "Roman":
+            return _to_roman(num)
+        if kind == "roman":
+            return _to_roman(num).lower()
+        if kind == "Alph":
+            return _to_alph(num, upper=True)
+        return _to_alph(num, upper=False)
+
+    return _THE_TABLE_TOKEN_RE.sub(_repl, fmt).strip()
+
+
+def _validate_thetable_format(fmt: str) -> bool:
+    stripped = _THE_TABLE_TOKEN_RE.sub("", fmt)
+    return "\\" not in stripped and bool(_THE_TABLE_TOKEN_RE.search(fmt))
+
+
+@dataclass
+class _CaptionInfo:
+    start: int
+    end: int
+    starred: bool
+    text: str
+    label: str | None
+    number: str | None = None
+
+
+def _extract_captions(float_body: str) -> list[_CaptionInfo]:
+    """Extract all \\caption[*]{...} with optional trailing \\label{...} in order."""
+    captions: list[_CaptionInfo] = []
+    pat = re.compile(r"\\caption(\*?)\s*(?:\[[^\]]*\])?\s*\{")
+    for m in pat.finditer(float_body):
+        starred = m.group(1) == "*"
+        raw, end_pos = _unwrap_group(float_body, m.end() - 1)
+        if raw is None:
+            continue
+        # Look for an immediately following \label{...} before next \caption or \begin{tabular}
+        next_tail = float_body[end_pos:]
+        stop_m = re.search(r"\\caption\*?\s*(?:\[|\{)|\\begin\{tabular\*?\}", next_tail)
+        label_window = next_tail[: stop_m.start()] if stop_m else next_tail
+        lbl = _extract_command_arg(label_window, "label")
+        if lbl is not None:
+            lbl = lbl.strip()
+        captions.append(
+            _CaptionInfo(
+                start=m.start(),
+                end=end_pos,
+                starred=starred,
+                text=_render_latex_text(raw),
+                label=lbl,
+            )
+        )
+    return captions
+
+
 def strip_tex_comments(tex: str) -> str:
     """Strip unescaped '%' comments while preserving line count."""
     out_lines: list[str] = []
@@ -600,8 +674,9 @@ def parse_tex_project(
     title = _render_latex_text(title_raw) if title_raw else None
 
     tables: list[Table] = []
-    table_seq = 0
-    float_re = re.compile(r"\\begin\{table(\*?)\}(.*?)\\end\{table\1\}", re.DOTALL)
+    table_counter = 0
+    thetable_fmt = r"\Roman{table}" if is_ieee else r"\arabic{table}"
+    in_appendix = False
 
     # Precompute line index lookup from char offset in full_text
     line_starts: list[int] = [0]
@@ -615,38 +690,125 @@ def parse_tex_project(
         idx = min(idx, len(tracked) - 1)
         return tracked[idx].file, tracked[idx].line
 
-    for m in float_re.finditer(full_text):
-        table_seq += 1
-        number = _to_roman(table_seq) if is_ieee else str(table_seq)
-        float_body = m.group(2)
-        float_file, float_line = _offset_to_loc(m.start())
+    # Walk document events in exact order: \appendix, \setcounter{table}, \renewcommand{\thetable}, table floats
+    event_re = re.compile(
+        r"(?P<appendix>\\appendix\b)"
+        r"|(?P<setcounter>\\setcounter\s*\{\s*table\s*\}\s*\{(?P<sc_val>[^}]*)\})"
+        r"|(?P<renew>\\renewcommand\*?\s*\{\s*\\thetable\s*\}\s*\{(?P<rn_val>(?:[^{}]|\{[^{}]*\})*)\})"
+        r"|(?P<unsup>\\(?:addtocounter|stepcounter|refstepcounter)\s*\{\s*table\s*\})"
+        r"|(?P<float>\\begin\{table(?P<star>\*?)\}(?P<body>.*?)\\end\{table(?P=star)\})",
+        re.DOTALL,
+    )
 
-        caption_raw = _extract_command_arg(float_body, "caption")
-        caption = _render_latex_text(caption_raw) if caption_raw else None
-        label = _extract_command_arg(float_body, "label")
-        if label:
-            label = label.strip()
+    for m in event_re.finditer(full_text):
+        ev_file, ev_line = _offset_to_loc(m.start())
 
-        tabulars = _extract_tabular_bodies(float_body)
-        if not tabulars:
+        if m.group("appendix") is not None:
+            in_appendix = True
+            continue
+
+        if m.group("setcounter") is not None:
+            val_str = (m.group("sc_val") or "").strip()
+            try:
+                table_counter = int(val_str)
+            except ValueError:
+                warnings.append(
+                    IngestWarning(
+                        code="unsupported_table_counter",
+                        message=f"Non-integer \\setcounter{{table}}{{{val_str}}}",
+                        location=f"{ev_file}:{ev_line}",
+                    )
+                )
+            continue
+
+        if m.group("renew") is not None:
+            fmt = (m.group("rn_val") or "").strip()
+            if _validate_thetable_format(fmt):
+                thetable_fmt = fmt
+            else:
+                warnings.append(
+                    IngestWarning(
+                        code="unsupported_table_counter",
+                        message=f"Unsupported \\renewcommand{{\\thetable}}{{{fmt}}}",
+                        location=f"{ev_file}:{ev_line}",
+                    )
+                )
+            continue
+
+        if m.group("unsup") is not None:
             warnings.append(
                 IngestWarning(
-                    code="table_without_tabular",
-                    message=f"Table {number} float contains no \\begin{{tabular}} environment.",
-                    location=f"{float_file}:{float_line}",
+                    code="unsupported_table_counter",
+                    message=f"Unsupported table counter command: {m.group('unsup')}",
+                    location=f"{ev_file}:{ev_line}",
                 )
             )
             continue
 
-        for p_idx, (t_start, _t_end, t_body) in enumerate(tabulars):
-            t_file, t_line = _offset_to_loc(m.start() + t_start)
-            base_id = label or f"table-{number}"
-            table_id = base_id if len(tabulars) == 1 else f"{base_id}-p{p_idx}"
+        # Float event
+        float_body = m.group("body")
+        body_offset = m.start("body")
+        tabulars = _extract_tabular_bodies(float_body)
+        captions = _extract_captions(float_body)
+
+        # Advance counter for each non-starred \caption in document order
+        for cap in captions:
+            if not cap.starred:
+                table_counter += 1
+                cap.number = _format_table_counter(table_counter, thetable_fmt)
+
+        if not tabulars:
+            warnings.append(
+                IngestWarning(
+                    code="table_without_tabular",
+                    message="Table float contains no \\begin{tabular} environment.",
+                    location=f"{ev_file}:{ev_line}",
+                )
+            )
+            continue
+
+        # Associate each tabular with its caption (never guess on mismatch > 1)
+        pairs: list[_CaptionInfo | None]
+        if len(captions) == len(tabulars):
+            pairs = list(captions)
+        elif len(captions) == 1:
+            pairs = [captions[0]] * len(tabulars)
+        elif len(captions) == 0:
+            pairs = [None] * len(tabulars)
+            warnings.append(
+                IngestWarning(
+                    code="table_without_caption",
+                    message="Table float contains no \\caption.",
+                    location=f"{ev_file}:{ev_line}",
+                )
+            )
+        else:
+            pairs = [None] * len(tabulars)
+            warnings.append(
+                IngestWarning(
+                    code="ambiguous_table_caption",
+                    message=(
+                        f"Ambiguous association: {len(tabulars)} tabulars vs "
+                        f"{len(captions)} captions in one float."
+                    ),
+                    location=f"{ev_file}:{ev_line}",
+                )
+            )
+
+        for p_idx, ((t_start, _t_end, t_body), cap) in enumerate(zip(tabulars, pairs)):
+            t_file, t_line = _offset_to_loc(body_offset + t_start)
+            number = cap.number if cap is not None else None
+            caption = cap.text if cap is not None else None
+            label = cap.label if cap is not None else None
+            # panel_index=0 when each tabular has its own caption; 0,1,... when sharing one caption
+            panel_idx = p_idx if len(captions) == 1 and len(tabulars) > 1 else 0
+            base_id = label or f"table-{number or 'unnumbered'}"
+            table_id = base_id if not (len(captions) == 1 and len(tabulars) > 1) else f"{base_id}-p{panel_idx}"
             tbl = _parse_tabular(
                 t_body,
                 table_id=table_id,
                 number=number,
-                panel_index=p_idx,
+                panel_index=panel_idx,
                 label=label,
                 caption=caption,
                 file=t_file,
@@ -654,6 +816,8 @@ def parse_tex_project(
             )
             tables.append(tbl)
             warnings.extend(tbl.warnings)
+
+    _ = in_appendix  # tracked explicitly; standard LaTeX classes rely on \renewcommand{\thetable}
 
     # Render document text lightly via pylatexenc LatexWalker sanity check
     rendered_text = _render_latex_text(full_text) if len(full_text) < 200_000 else full_text
