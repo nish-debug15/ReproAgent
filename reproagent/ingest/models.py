@@ -80,6 +80,7 @@ class EvidenceItem(BaseModel):
     value: str
     file: str
     line: int
+    source: str = "manifest"
 
     @property
     def ref(self) -> str:

@@ -24,7 +24,15 @@ _DEP_FILENAMES = re.compile(
     r"^(?:requirements.*\.txt|pyproject\.toml|setup\.py|environment.*\.ya?ml)$",
     re.IGNORECASE,
 )
-_README_RE = re.compile(r"^readme.*\.md$", re.IGNORECASE)
+_README_RE = re.compile(r"^readme(?:\.[^.]+)?$", re.IGNORECASE)
+_README_DEP_HEADING_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:\d+[\.\)]?\s+)?(?:requirements|dependencies|environment|installation|setup|prerequisites)\b",
+    re.IGNORECASE,
+)
+_MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s+")
+_PROSE_DEP_BULLET_RE = re.compile(
+    r"^\s*[-*•]\s+`?([A-Za-z][A-Za-z0-9_.\-]*\s*(?:==|>=|<=|~=|!=|>|<|\s)\s*v?\d+(?:\.\d+)*(?:[A-Za-z0-9_.\-]*)?)`?\s*$"
+)
 _PYTHON_CMD_RE = re.compile(r"(?:^|[;&|]\s*)(?:CUDA_VISIBLE_DEVICES=\S+\s+)?(?:python3?|torchrun)\s+(.+)$")
 _CKPT_RE = re.compile(
     r"(?:\.(?:pth|pt|ckpt|safetensors|bin)\b|load_state_dict\(|pretrained\s*=\s*True|drive\.google\.com|huggingface\.co|dropbox\.com)",
@@ -242,6 +250,44 @@ def _scan_dependencies(
     return python_version
 
 
+def _check_pretrained_paths(
+    tokens: list[str],
+    *,
+    rel: str,
+    lineno: int,
+    existing_files: set[str],
+    warnings: list[IngestWarning],
+) -> None:
+    """Check every --pretrained <path> argument against existing repo files."""
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        val: str | None = None
+        if tok == "--pretrained" and i + 1 < len(tokens):
+            val = tokens[i + 1]
+            i += 2
+        elif tok.startswith("--pretrained="):
+            val = tok.split("=", 1)[1]
+            i += 1
+        else:
+            i += 1
+            continue
+
+        if not val or val.lower() in ("true", "false", "none"):
+            continue
+        if val.startswith(("http://", "https://")):
+            continue
+        norm = val.strip().lstrip("./").replace("\\", "/")
+        if norm not in existing_files:
+            warnings.append(
+                IngestWarning(
+                    code="missing_pretrained_file",
+                    message=f"Command references missing --pretrained file '{val}'",
+                    location=f"{rel}:{lineno}",
+                )
+            )
+
+
 def _extract_command_info(
     cmd: str,
     *,
@@ -249,6 +295,7 @@ def _extract_command_info(
     lineno: int,
     existing_files: set[str],
     flags_by_script: dict[str, set[str]],
+    warnings: list[IngestWarning] | None = None,
 ) -> ReadmeCommand | None:
     m = _PYTHON_CMD_RE.search(cmd)
     if not m:
@@ -287,6 +334,15 @@ def _extract_command_info(
                 if flag not in known:
                     unknown_flags.append(flag)
 
+    if warnings is not None:
+        _check_pretrained_paths(
+            tokens[script_idx + 1 :],
+            rel=rel,
+            lineno=lineno,
+            existing_files=existing_files,
+            warnings=warnings,
+        )
+
     return ReadmeCommand(
         raw_command=cmd.strip(),
         file=rel,
@@ -295,6 +351,52 @@ def _extract_command_info(
         missing_file=missing_file,
         unknown_flags=unknown_flags,
     )
+
+
+def _scan_readme_prose_deps(
+    path: Path,
+    rel: str,
+    *,
+    dependencies: list[EvidenceItem],
+    python_version: EvidenceItem | None,
+) -> EvidenceItem | None:
+    """Extract Python/library versions from README requirement/setup sections."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return python_version
+
+    in_dep_section = False
+    for lineno, raw_line in enumerate(lines, start=1):
+        stripped = raw_line.strip()
+        if _MD_HEADING_RE.match(raw_line):
+            in_dep_section = bool(_README_DEP_HEADING_RE.match(raw_line))
+            continue
+        if not in_dep_section:
+            if _README_DEP_HEADING_RE.match(raw_line):
+                in_dep_section = True
+            continue
+        if not stripped:
+            continue
+        m = _PROSE_DEP_BULLET_RE.match(raw_line)
+        if not m:
+            continue
+        entry = re.sub(r"\s+", " ", m.group(1)).strip()
+        if entry.lower().startswith("python"):
+            if python_version is None:
+                m_ver = _PY_VER_RE.search(entry)
+                if m_ver:
+                    python_version = EvidenceItem(
+                        value=m_ver.group(1),
+                        file=rel,
+                        line=lineno,
+                        source="readme",
+                    )
+        else:
+            dependencies.append(
+                EvidenceItem(value=entry, file=rel, line=lineno, source="readme")
+            )
+    return python_version
 
 
 def _scan_readme_or_shell(
@@ -307,13 +409,12 @@ def _scan_readme_or_shell(
     readme_commands: list[ReadmeCommand],
     warnings: list[IngestWarning],
 ) -> None:
+    """Extract run commands from README (fenced OR unfenced/indented) or *.sh scripts."""
     try:
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
     except OSError:
         return
 
-    # Join line-continuations with '\' while keeping the starting line number.
-    in_fence = is_shell
     i = 0
     while i < len(lines):
         raw_line = lines[i]
@@ -321,13 +422,15 @@ def _scan_readme_or_shell(
         lineno = i + 1
 
         if not is_shell and stripped.startswith("```"):
-            in_fence = not in_fence
             i += 1
             continue
 
-        if in_fence and stripped and not stripped.startswith("#"):
-            # Handle trailing backslash continuations
-            parts = [stripped]
+        if stripped and not stripped.startswith("#"):
+            # Unwrap simple inline-code single-line commands like `python main.py ...`
+            candidate = stripped
+            if not is_shell and candidate.startswith("`") and candidate.endswith("`") and len(candidate) > 2:
+                candidate = candidate[1:-1].strip()
+            parts = [candidate]
             while parts[-1].endswith("\\") and i + 1 < len(lines):
                 parts[-1] = parts[-1][:-1].rstrip()
                 i += 1
@@ -339,6 +442,7 @@ def _scan_readme_or_shell(
                 lineno=lineno,
                 existing_files=existing_files,
                 flags_by_script=flags_by_script,
+                warnings=warnings,
             )
             if rc is not None:
                 readme_commands.append(rc)
@@ -428,7 +532,8 @@ def map_local_repo(
     for f in argparse_flags:
         flags_by_script.setdefault(f.script, set()).add(f.name)
 
-    # Pass 2: README*.md and *.sh commands checked against existing files and argparse flags
+    # Pass 2: README* (any extension) and *.sh commands + README prose deps when no manifest
+    has_manifest_deps = bool(dependencies)
     for p in files:
         rel = _rel(p, root)
         if _README_RE.match(p.name):
@@ -441,6 +546,13 @@ def map_local_repo(
                 readme_commands=readme_commands,
                 warnings=warnings,
             )
+            if not has_manifest_deps:
+                python_version = _scan_readme_prose_deps(
+                    p,
+                    rel,
+                    dependencies=dependencies,
+                    python_version=python_version,
+                )
         elif p.suffix == ".sh":
             _scan_readme_or_shell(
                 p,
@@ -451,6 +563,32 @@ def map_local_repo(
                 readme_commands=readme_commands,
                 warnings=warnings,
             )
+
+    # Never emit silent empty lists for critical reproduction fields.
+    if not readme_commands:
+        warnings.append(
+            IngestWarning(
+                code="no_run_commands_found",
+                message="No python/torchrun run commands found in README or *.sh files.",
+                location=None,
+            )
+        )
+    if not dependencies:
+        warnings.append(
+            IngestWarning(
+                code="no_dependencies_found",
+                message="No dependencies found in manifests or README prose.",
+                location=None,
+            )
+        )
+    if python_version is None:
+        warnings.append(
+            IngestWarning(
+                code="no_python_version_found",
+                message="No Python version requirement found in manifests or README prose.",
+                location=None,
+            )
+        )
 
     return RepoMap(
         repo_url=repo_url,

@@ -77,3 +77,74 @@ python missing_eval.py --foo bar
     assert any("ImageNet" in d.value for d in rm.dataset_requirements)
     assert any("/data/imagenet/train" in p.value for p in rm.hardcoded_paths)
     assert any(".cuda(" in c.value for c in rm.cuda_assumptions)
+
+
+def test_readme_unfenced_commands_prose_deps_and_pretrained_check(tmp_path: Path) -> None:
+    """Structure mirrors real ML repos with no requirements.txt and indented README commands."""
+    (tmp_path / "run_exp.py").write_text(
+        """
+import argparse
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--arch", type=str, default="net")
+    p.add_argument("--pretrained", type=str, default="./weights/ok.pth")
+    p.add_argument("--ratio", type=float, default=0.2)
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "weights").mkdir()
+    (tmp_path / "weights" / "ok.pth").write_bytes(b"stub")
+
+    # Non-.md extension + indented commands (no triple-backtick fences) + prose Requirements list
+    (tmp_path / "readme.rst").write_text(
+        """Project Title
+
+## 1 Requirements
+Main libraries:
+- python 3.8
+- mylib 1.4
+- otherpkg 0.9.2
+
+## Usage
+Run with existing weights:
+
+    python run_exp.py --arch net --pretrained ./weights/ok.pth --ratio 0.2
+
+Run with missing weights:
+
+    python run_exp.py --arch net --pretrained ./weights/missing.pth --ratio 0.5
+""",
+        encoding="utf-8",
+    )
+
+    rm = map_local_repo(tmp_path, repo_url="https://example.com/unfenced", commit_sha="cafebabe")
+
+    # 1. Both indented commands extracted (no code fences)
+    assert len(rm.readme_commands) == 2
+    assert all(c.file == "readme.rst" for c in rm.readme_commands)
+
+    # 2. Pretrained path check against existing repo files
+    ok_cmd = next(c for c in rm.readme_commands if "ok.pth" in c.raw_command)
+    bad_cmd = next(c for c in rm.readme_commands if "missing.pth" in c.raw_command)
+    assert ok_cmd.missing_file is False
+    assert any(w.code == "missing_pretrained_file" and "missing.pth" in w.message for w in rm.warnings)
+    assert not any(w.code == "missing_pretrained_file" and "ok.pth" in w.message for w in rm.warnings)
+    assert bad_cmd.missing_file is False  # script itself exists
+
+    # 3. Prose dependencies and Python version extracted with source="readme"
+    assert rm.python_version is not None
+    assert rm.python_version.value == "3.8"
+    assert rm.python_version.source == "readme"
+    dep_vals = {d.value for d in rm.dependencies}
+    assert "mylib 1.4" in dep_vals
+    assert "otherpkg 0.9.2" in dep_vals
+    assert all(d.source == "readme" for d in rm.dependencies)
+
+
+def test_empty_repo_emits_explicit_warnings(tmp_path: Path) -> None:
+    (tmp_path / "helper.py").write_text("x = 1\n", encoding="utf-8")
+    rm = map_local_repo(tmp_path, repo_url="https://example.com/empty", commit_sha="0000")
+    codes = {w.code for w in rm.warnings}
+    assert "no_run_commands_found" in codes
+    assert "no_dependencies_found" in codes
+    assert "no_python_version_found" in codes
