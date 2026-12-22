@@ -26,19 +26,20 @@ class ModelPricing(BaseModel):
         output_tokens: int,
         cached_input_tokens: int = 0,
     ) -> float:
-        """Compute call cost. Reasoning tokens are billed as output on Bedrock.
+        """Compute call cost using Bedrock Converse API TokenUsage semantics.
 
-        If cached_input_per_1m_usd is unset, cached input tokens are billed as
-        regular input tokens.
+        Per AWS Bedrock docs, `inputTokens` EXCLUDES `cacheReadInputTokens`
+        (it counts only non-cached input tokens), and reasoning tokens are
+        billed as output tokens. If `cached_input_per_1m_usd` is unset,
+        `cached_input_tokens` are billed at `input_per_1m_usd`.
         """
-        non_cached = max(0, input_tokens - cached_input_tokens)
         cached_rate = (
             self.cached_input_per_1m_usd
             if self.cached_input_per_1m_usd is not None
             else self.input_per_1m_usd
         )
         return (
-            (non_cached / 1_000_000) * self.input_per_1m_usd
+            (input_tokens / 1_000_000) * self.input_per_1m_usd
             + (cached_input_tokens / 1_000_000) * cached_rate
             + (output_tokens / 1_000_000) * self.output_per_1m_usd
         )

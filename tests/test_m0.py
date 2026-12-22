@@ -120,21 +120,24 @@ def test_non_mock_zero_price_rejected() -> None:
 
 
 def test_cached_input_pricing() -> None:
+    """AWS Bedrock Converse API: inputTokens excludes cacheReadInputTokens."""
     p = ModelPricing(
         input_per_1m_usd=1.10,
         output_per_1m_usd=3.30,
         cached_input_per_1m_usd=0.033,
     )
+    # 500k uncached input + 500k cacheReadInputTokens + 1M output
     cost = p.estimate_cost_usd(
-        input_tokens=1_000_000,
+        input_tokens=500_000,
         output_tokens=1_000_000,
         cached_input_tokens=500_000,
     )
     expected = 0.55 + 0.0165 + 3.30
     assert cost == pytest.approx(expected)
 
+    # Without cached_input_per_1m_usd, cached tokens are billed at input rate.
     p_no_cache = ModelPricing(input_per_1m_usd=1.10, output_per_1m_usd=3.30)
-    assert p_no_cache.estimate_cost_usd(1_000_000, 0, cached_input_tokens=500_000) == pytest.approx(1.10)
+    assert p_no_cache.estimate_cost_usd(500_000, 0, cached_input_tokens=500_000) == pytest.approx(1.10)
 
 
 def test_precall_reservation_blocks_tokens_and_usd(tmp_path: Path) -> None:
